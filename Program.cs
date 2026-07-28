@@ -351,7 +351,36 @@ namespace S1ToS3KObjConv
             return result;
         }
 
-        static void ConvertFile(string path, bool expandRings)
+        // Some objects have a different ID (and sometimes a different subtype) in Sonic 3K
+        // than they do in Sonic 1, even though they're the same thing in the game. When the
+        // user asks us to convert known objects, we swap those over here so they still work
+        // after the conversion. Anything we don't have a rule for is left exactly as it was.
+        static void MapKnownObjectS1ToS3K(ObjectEntry e)
+        {
+            switch (e.Id)
+            {
+                case 0x26:  // Spikes
+                    e.Id = 1;
+                    switch (e.SubType)
+                    {
+                        case 1: e.SubType = 2; break;
+                        case 2: e.SubType = 1; break;
+                        case 3: e.SubType = 4; break;
+                        case 4: e.SubType = 7; break;
+                        case 5: e.SubType = 8; break;
+                        case 6: e.SubType = 3; break;
+                        case 7: e.SubType = 9; break;
+                        case 8: e.SubType = 9; break;
+                        case 9: e.SubType = 10; break;
+                    }
+                    break;
+                case 0x64:  // Signpost
+                    e.Id = 0x54;
+                    break;
+            }
+        }
+
+        static void ConvertFile(string path, bool expandRings, bool convertKnownObjects)
         {
             byte[] data = File.ReadAllBytes(path);
             var (entries, hadTerminator) = ParseS1Layout(data);
@@ -385,7 +414,10 @@ namespace S1ToS3KObjConv
                 }
                 else
                 {
-                    objOut.AddRange(WriteS3KObject(e));   // everything that isn't a ring just carries over
+                    // Swap over the ID/subtype first if the user wants known objects converted.
+                    if (convertKnownObjects)
+                        MapKnownObjectS1ToS3K(e);
+                    objOut.AddRange(WriteS3KObject(e));
                 }
             }
 
@@ -498,6 +530,24 @@ namespace S1ToS3KObjConv
             }
         }
 
+        // Ask whether known objects should have their IDs swapped to the Sonic 3K equivalents.
+        // Only worth asking about when going from Sonic 1 to Sonic 3K.
+        static bool AskConvertKnownObjects()
+        {
+            while (true)
+            {
+                Console.Write(
+                    "Should objects that exist in both games be renumbered to their Sonic 3K versions?\n" +
+                    "  [1] Yes, convert the ones I know about (recommended)\n" +
+                    "  [2] No, leave every object's ID exactly as it is\n" +
+                    "Please enter (1/2): ");
+                string choice = Console.ReadLine()?.Trim();
+                if (choice == "1") return true;   // renumber the known objects
+                if (choice == "2") return false;  // leave everything alone
+                Console.WriteLine("Please enter 1 or 2.\n");
+            }
+        }
+
         // Ask how the rings should come out. This only matters when going from Sonic 1 to Sonic 3K.
         static bool AskRingMode()
         {
@@ -536,8 +586,9 @@ namespace S1ToS3KObjConv
             }
 
             bool s1ToS3K = AskDirection();
-            // We only need to ask about rings when going to Sonic 3K, so don't bother otherwise.
+            // These two questions only apply when going to Sonic 3K, so skip them otherwise.
             bool expandRings = s1ToS3K && (expandRingsArg ?? AskRingMode());
+            bool convertKnownObjects = s1ToS3K && AskConvertKnownObjects();
 
             Console.WriteLine();
             foreach (var path in files)
@@ -551,7 +602,7 @@ namespace S1ToS3KObjConv
                 {
                     // Send the file off to whichever converter matches the direction they chose.
                     if (s1ToS3K)
-                        ConvertFile(path, expandRings);
+                        ConvertFile(path, expandRings, convertKnownObjects);
                     else
                         ConvertFileS3KToS1(path, null);   // we'll find the ring file ourselves
                 }
