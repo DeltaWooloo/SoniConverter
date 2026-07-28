@@ -17,3 +17,8 @@ A tool that converts object/ring data between different Sonic games.
 - Command line support so it can be used when compiling a ROM
 - Quiet mode to either show full conversion output or just print out what's been converted or not
 - Some form of detection tool that determines which game format the object/ring files are
+
+## Credits
+- Techokami - testing it under Linux
+- Selbi - general testing and feedback
+- MainMemory - [LevelConverter](https://github.com/sonicretro/SonLVL/tree/master/LevelConverter) source code (which helped with the making of this tool) 
