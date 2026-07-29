@@ -47,6 +47,34 @@ namespace S1ToS3KObjConv
             (-0x18, 0x10),
         };
 
+        // Waits for a key press so the window doesn't vanish before the user can read it.
+        static void WaitForKey()
+        {
+            if (Console.IsInputRedirected)
+                return;
+            try
+            {
+                Console.ReadKey();
+            }
+            catch (InvalidOperationException)
+            {
+                // No console available to read a key from; nothing to wait on, so just carry on.
+            }
+        }
+
+        // Turns a path that starts with ~ into the user's home folder.
+        static string ExpandHome(string path)
+        {
+            if (path == "~")
+                return Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            if (path.StartsWith("~/") || path.StartsWith("~\\"))
+            {
+                string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                return Path.Combine(home, path.Substring(2));
+            }
+            return path;
+        }
+
         static ushort ReadU16BE(byte[] data, int offset)
         {
             return (ushort)((data[offset] << 8) | data[offset + 1]);
@@ -380,7 +408,38 @@ namespace S1ToS3KObjConv
             }
         }
 
-        static void ConvertFile(string path, bool expandRings, bool convertKnownObjects)
+        // The same idea going the other way: swap the objects we recognise from their Sonic 3K
+        // numbers back to their Sonic 1 ones.
+        
+        // Note the spikes subtype mapping isn't a perfect round-trip, since Sonic 3K has a few
+        // subtypes that Sonic 1 doesn't, so some of them land on the closest match.
+        static void MapKnownObjectS3KToS1(ObjectEntry e)
+        {
+            switch (e.Id)
+            {
+                case 1:  // Spikes
+                    e.Id = 0x26;
+                    switch (e.SubType)
+                    {
+                        case 1: e.SubType = 2; break;
+                        case 2: e.SubType = 1; break;
+                        case 3: e.SubType = 6; break;
+                        case 4: e.SubType = 3; break;
+                        case 5: e.SubType = 4; break;
+                        case 6: e.SubType = 4; break;
+                        case 7: e.SubType = 4; break;
+                        case 8: e.SubType = 5; break;
+                        case 9: e.SubType = 7; break;
+                        case 10: e.SubType = 9; break;
+                    }
+                    break;
+                case 0x54:  // Signpost
+                    e.Id = 0x64;
+                    break;
+            }
+        }
+
+        static void ConvertFile(string path, bool expandRings, bool convertKnownObjects, bool keepS1Objects)
         {
             byte[] data = File.ReadAllBytes(path);
             var (entries, hadTerminator) = ParseS1Layout(data);
@@ -391,7 +450,7 @@ namespace S1ToS3KObjConv
             string outDir = Path.Combine(srcDir, "S3K_Converted");
             Directory.CreateDirectory(outDir);
 
-            var objOut = new List<byte>();                        // the Sonic 3K objects we're building up
+            var objOut = new List<byte>();                        // the object file we're building up
             var ringPositions = new List<(ushort x, ushort y)>(); // rings we've pulled out to save separately
             int ringStringCount = 0;                              // how many ring objects we unpacked
 
@@ -411,6 +470,11 @@ namespace S1ToS3KObjConv
                         // We're leaving rings among the objects, so just copy it over as-is.
                         objOut.AddRange(WriteS3KObject(e));
                     }
+                }
+                else if (keepS1Objects)
+                {
+                    // Just convert the rings, keep object format the same.
+                    objOut.AddRange(WriteS1Object(e));
                 }
                 else
                 {
@@ -447,7 +511,10 @@ namespace S1ToS3KObjConv
             }
 
             Console.WriteLine($"{filename}:");
-            Console.WriteLine($"  {entries.Count} object(s) converted");
+            if (keepS1Objects)
+                Console.WriteLine($"  {entries.Count} object(s) kept in Sonic 1 format");
+            else
+                Console.WriteLine($"  {entries.Count} object(s) converted");
             if (expandRings)
                 Console.WriteLine($"  {ringStringCount} ring-string object(s) expanded into {ringPositions.Count} ring(s)");
             Console.WriteLine($"  -> {outObjPath}");
@@ -460,7 +527,7 @@ namespace S1ToS3KObjConv
         // fold the loose rings back into Sonic 1's row-of-rings objects, and write out
         // a Sonic 1 object file. If we aren't told exactly where the ring file is, we
         // look for it next to the object file or in a nearby "Rings" folder.
-        static void ConvertFileS3KToS1(string objPath, string? ringPathOverride)
+        static void ConvertFileS3KToS1(string objPath, string? ringPathOverride, bool convertKnownObjects)
         {
             byte[] objData = File.ReadAllBytes(objPath);
             var (entries, _) = ParseS3KLayout(objData);
@@ -493,7 +560,12 @@ namespace S1ToS3KObjConv
 
             var objOut = new List<byte>();
             foreach (var e in entries)              // the normal objects go in first
+            {
+                // Swap over the ID/subtype first if the user wants known objects converted.
+                if (convertKnownObjects)
+                    MapKnownObjectS3KToS1(e);
                 objOut.AddRange(WriteS1Object(e));
+            }
             foreach (var e in packedRingObjs)       // then the ring objects we just built
                 objOut.AddRange(WriteS1Object(e));
 
@@ -532,18 +604,37 @@ namespace S1ToS3KObjConv
 
         // Ask whether known objects should have their IDs swapped to the Sonic 3K equivalents.
         // Only worth asking about when going from Sonic 1 to Sonic 3K.
-        static bool AskConvertKnownObjects()
+        static bool AskConvertKnownObjects(bool s1ToS3K)
         {
+            string targetGame = s1ToS3K ? "Sonic 3K" : "Sonic 1";
             while (true)
             {
                 Console.Write(
-                    "Should objects that exist in both games be renumbered to their Sonic 3K versions?\n" +
+                    $"Should objects that exist in both games be renumbered to their {targetGame} versions?\n" +
                     "  [1] Yes, convert the ones I know about (recommended)\n" +
                     "  [2] No, leave every object's ID exactly as it is\n" +
                     "Please enter (1/2): ");
                 string choice = Console.ReadLine()?.Trim();
                 if (choice == "1") return true;   // renumber the known objects
                 if (choice == "2") return false;  // leave everything alone
+                Console.WriteLine("Please enter 1 or 2.\n");
+            }
+        }
+
+        // Ask whether to leave the objects in Sonic 1 format and only convert the rings.
+        // Only offered when the rings are being split into their own file.
+        static bool AskKeepS1Objects()
+        {
+            while (true)
+            {
+                Console.Write(
+                    "Do you want to keep the object positions in Sonic 1 format and only convert the rings?\n" +
+                    "  [1] Yes, leave the objects as Sonic 1 and just move the rings into their own file\n" +
+                    "  [2] No, convert the objects to Sonic 3K as well\n" +
+                    "Please enter (1/2): ");
+                string choice = Console.ReadLine()?.Trim();
+                if (choice == "1") return true;   // objects stay Sonic 1, only the rings get converted
+                if (choice == "2") return false;  // convert everything as normal
                 Console.WriteLine("Please enter 1 or 2.\n");
             }
         }
@@ -570,25 +661,62 @@ namespace S1ToS3KObjConv
             var files = new List<string>();
             bool? expandRingsArg = null;
 
-            // Whatever gets passed in (or dropped onto the program) is a file we should convert.
+            // Work through what was passed in (or dropped onto the program). Each argument is
+            // either a file to convert, a folder to search for .bin files, or the -folder flag
+            // that marks the next argument as a folder to search.
+            bool nextIsFolder = false;
             foreach (var arg in args)
             {
-                    files.Add(arg);
+                // The -folder / -f flag just says "the next path is a folder", which is handy
+                // if you want to be explicit or point at something without a .bin in the name.
+                if (!nextIsFolder && (arg.Equals("-folder", StringComparison.OrdinalIgnoreCase)
+                                   || arg.Equals("-f", StringComparison.OrdinalIgnoreCase)))
+                {
+                    nextIsFolder = true;
+                    continue;
+                }
+
+                string target = ExpandHome(arg);   // turn a leading ~ into the home folder
+                if (nextIsFolder || Directory.Exists(target))
+                {
+                    nextIsFolder = false;
+                    if (!Directory.Exists(target))
+                    {
+                        Console.WriteLine($"Skipping (not a folder): {arg}");
+                        continue;
+                    }
+                    // Grab every .bin file directly inside the folder and queue them all up.
+                    string[] found = Directory.GetFiles(target, "*.bin");
+                    if (found.Length == 0)
+                        Console.WriteLine($"No .bin files found in folder: {arg}");
+                    files.AddRange(found);
+                }
+                else
+                {
+                    files.Add(target);   // a plain file path
+                }
             }
 
             // If nothing was handed to us, the user probably just double-clicked it, so explain what to do.
             if (files.Count == 0)
             {
-                Console.WriteLine("Drag one or more object layout files onto this program.");
+                Console.WriteLine("Drag one or more object layout files (or a folder of them) onto this program.");
+                Console.WriteLine("You can also run it from a terminal: SoniConverter file1.bin file2.bin");
+                Console.WriteLine("Or point it at a folder: SoniConverter -folder path/to/layouts");
                 Console.WriteLine("Press any key to close.");
-                Console.ReadKey();
+                WaitForKey();
                 return 0;
             }
 
             bool s1ToS3K = AskDirection();
-            // These two questions only apply when going to Sonic 3K, so skip them otherwise.
+            // The ring question only applies when going to Sonic 3K, so skip it otherwise.
             bool expandRings = s1ToS3K && (expandRingsArg ?? AskRingMode());
-            bool convertKnownObjects = s1ToS3K && AskConvertKnownObjects();
+
+            // When we're pulling the rings out into their own file, offer to leave the objects
+            // alone in Sonic 1 format and only convert the rings. If they say yes, there's no
+            // point asking about known-object conversion, since we're not touching the objects.
+            bool keepS1Objects = s1ToS3K && expandRings && AskKeepS1Objects();
+            bool convertKnownObjects = !keepS1Objects && AskConvertKnownObjects(s1ToS3K);
 
             Console.WriteLine();
             foreach (var path in files)
@@ -602,9 +730,9 @@ namespace S1ToS3KObjConv
                 {
                     // Send the file off to whichever converter matches the direction they chose.
                     if (s1ToS3K)
-                        ConvertFile(path, expandRings, convertKnownObjects);
+                        ConvertFile(path, expandRings, convertKnownObjects, keepS1Objects);
                     else
-                        ConvertFileS3KToS1(path, null);   // we'll find the ring file ourselves
+                        ConvertFileS3KToS1(path, null, convertKnownObjects);   // we'll find the ring file ourselves
                 }
                 catch (Exception ex)
                 {
@@ -614,7 +742,7 @@ namespace S1ToS3KObjConv
             }
 
             Console.WriteLine("Done. Press any key to close.");
-            Console.ReadKey();
+            WaitForKey();
             return 0;
         }
     }
