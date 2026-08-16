@@ -50,6 +50,7 @@ input, keeping the original filenames so you can copy them straight over your so
 Your originals are never touched.
 
 ## Credits
+- DeltaW - Created this tool
 - Techokami - testing it under Linux
 - Selbi - general testing and feedback
 - MainMemory - [LevelConverter](https://github.com/sonicretro/SonLVL/tree/master/LevelConverter) source code (which helped with the making of this tool) 
